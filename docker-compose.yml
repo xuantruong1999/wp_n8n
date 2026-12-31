@@ -1,0 +1,167 @@
+name: wpmvp
+
+# MySQL + Nginx + MainWP Dashboard + three child sites.
+# The wayback service is added in a later stage; its database already exists,
+# so adding it needs no volume reset.
+
+x-wordpress: &wordpress
+  image: wordpress:php8.3-apache
+  restart: unless-stopped
+  depends_on:
+    mysql:
+      condition: service_healthy
+  networks: [internal]
+  healthcheck:
+    test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 80) ? 0 : 1);"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 20s
+
+# One-shot WP-CLI. uid 33 matches www-data in the Apache image, so files it
+# creates stay readable and writable by the web server.
+x-wpcli: &wpcli
+  image: wordpress:cli-php8.3
+  user: "33:33"
+  profiles: [tools]
+  networks: [internal]
+
+x-env-mainwp: &env-mainwp
+  WORDPRESS_DB_HOST: mysql
+  WORDPRESS_DB_NAME: mainwp
+  WORDPRESS_DB_USER: mainwp_user
+  WORDPRESS_DB_PASSWORD: ${MAINWP_DB_PASSWORD:?run scripts/setup.ps1 first}
+  WORDPRESS_CONFIG_EXTRA: "define('WP_ENVIRONMENT_TYPE', 'local');"
+  WP_CLI_CACHE_DIR: /tmp/wp-cli-cache
+
+x-env-site01: &env-site01
+  WORDPRESS_DB_HOST: mysql
+  WORDPRESS_DB_NAME: wordpress01
+  WORDPRESS_DB_USER: wp01_user
+  WORDPRESS_DB_PASSWORD: ${WP01_DB_PASSWORD:?run scripts/setup.ps1 first}
+  WORDPRESS_CONFIG_EXTRA: "define('WP_ENVIRONMENT_TYPE', 'local');"
+  WP_CLI_CACHE_DIR: /tmp/wp-cli-cache
+
+x-env-site02: &env-site02
+  WORDPRESS_DB_HOST: mysql
+  WORDPRESS_DB_NAME: wordpress02
+  WORDPRESS_DB_USER: wp02_user
+  WORDPRESS_DB_PASSWORD: ${WP02_DB_PASSWORD:?run scripts/setup.ps1 first}
+  WORDPRESS_CONFIG_EXTRA: "define('WP_ENVIRONMENT_TYPE', 'local');"
+  WP_CLI_CACHE_DIR: /tmp/wp-cli-cache
+
+x-env-site03: &env-site03
+  WORDPRESS_DB_HOST: mysql
+  WORDPRESS_DB_NAME: wordpress03
+  WORDPRESS_DB_USER: wp03_user
+  WORDPRESS_DB_PASSWORD: ${WP03_DB_PASSWORD:?run scripts/setup.ps1 first}
+  WORDPRESS_CONFIG_EXTRA: "define('WP_ENVIRONMENT_TYPE', 'local');"
+  WP_CLI_CACHE_DIR: /tmp/wp-cli-cache
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?run scripts/setup.ps1 first}
+      MAINWP_DB_PASSWORD: ${MAINWP_DB_PASSWORD:?}
+      WP01_DB_PASSWORD: ${WP01_DB_PASSWORD:?}
+      WP02_DB_PASSWORD: ${WP02_DB_PASSWORD:?}
+      WP03_DB_PASSWORD: ${WP03_DB_PASSWORD:?}
+      WAYBACK_DB_PASSWORD: ${WAYBACK_DB_PASSWORD:?}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./infrastructure/mysql/init:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    healthcheck:
+      # TCP on purpose: the temporary init server has networking off, so this
+      # only passes once the init scripts have finished.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -uroot --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    environment:
+      HTTP_PORT: ${HTTP_PORT:-80}
+    ports:
+      # Loopback only. Same port inside and outside, so a URL is identical
+      # from the browser and from the containers.
+      - "127.0.0.1:${HTTP_PORT:-80}:${HTTP_PORT:-80}"
+    volumes:
+      - ./infrastructure/nginx/templates:/etc/nginx/templates:ro
+    networks:
+      internal:
+        aliases:
+          - mainwp.test
+          - site01.test
+          - site02.test
+          - site03.test
+
+  mainwp:
+    <<: *wordpress
+    environment: *env-mainwp
+    volumes:
+      - mainwp_html:/var/www/html
+      - ./infrastructure/wordpress/config/uploads.ini:/usr/local/etc/php/conf.d/uploads.ini:ro
+      - ./mainwp/company-mainwp-extension:/var/www/html/wp-content/plugins/company-mainwp-extension:ro
+
+  wordpress01:
+    <<: *wordpress
+    environment: *env-site01
+    volumes:
+      - wordpress01_html:/var/www/html
+      - ./infrastructure/wordpress/config/uploads.ini:/usr/local/etc/php/conf.d/uploads.ini:ro
+
+  wordpress02:
+    <<: *wordpress
+    environment: *env-site02
+    volumes:
+      - wordpress02_html:/var/www/html
+      - ./infrastructure/wordpress/config/uploads.ini:/usr/local/etc/php/conf.d/uploads.ini:ro
+
+  wordpress03:
+    <<: *wordpress
+    environment: *env-site03
+    volumes:
+      - wordpress03_html:/var/www/html
+      - ./infrastructure/wordpress/config/uploads.ini:/usr/local/etc/php/conf.d/uploads.ini:ro
+
+  wpcli-mainwp:
+    <<: *wpcli
+    environment: *env-mainwp
+    volumes:
+      - mainwp_html:/var/www/html
+      # WP-CLI loads plugins from its own filesystem, so it needs the same mount as the web container.
+      - ./mainwp/company-mainwp-extension:/var/www/html/wp-content/plugins/company-mainwp-extension:ro
+
+  wpcli-site01:
+    <<: *wpcli
+    environment: *env-site01
+    volumes:
+      - wordpress01_html:/var/www/html
+
+  wpcli-site02:
+    <<: *wpcli
+    environment: *env-site02
+    volumes:
+      - wordpress02_html:/var/www/html
+
+  wpcli-site03:
+    <<: *wpcli
+    environment: *env-site03
+    volumes:
+      - wordpress03_html:/var/www/html
+
+networks:
+  internal:
+
+volumes:
+  mysql_data:
+  mainwp_html:
+  wordpress01_html:
+  wordpress02_html:
+  wordpress03_html:

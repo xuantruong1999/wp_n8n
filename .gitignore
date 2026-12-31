@@ -1,0 +1,15 @@
+.env
+data/wayback/*
+!data/wayback/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Build output and editors
+*.zip
+.vs/
+.vscode/
+.idea/
